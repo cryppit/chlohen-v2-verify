@@ -11,7 +11,7 @@ Keyless: it verifies signatures only. It never creates, stores or asks for a key
 ## Run
 
 ```
-python3 -m venv .venv && .venv/bin/pip install cryptography==50.0.2 pytest==8.4.2
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest -q                                     # 119 tests
 .venv/bin/python -m chv2 vectors chlohen-pq-sign-v2.json          # run a vector file (§7 format)
 ```
