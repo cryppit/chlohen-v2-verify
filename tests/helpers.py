@@ -5,7 +5,8 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
-from chv2.statement import fingerprint, message
+from chv2.statement import CONTEXT, fingerprint, message
+from chv2.strictjson import canon
 
 FIX = Path(__file__).parent.parent / "fixtures"
 V1 = json.loads((FIX / "chlohen-pq-sign-v1.json").read_text())
@@ -22,9 +23,10 @@ class Key:
         self.pk = self.sk.public_key().public_bytes_raw()
         self.fp = fingerprint(self.pk, "ml-dsa-65")
 
-    def sign(self, st, suite="ml-dsa-65"):
+    def sign(self, st, suite="ml-dsa-65", context=None):
+        ctx = CONTEXT[st["v"]] if context is None else context
         return {"format": "chlohen-pq-signature-1", "suite": suite, "signer": self.fp, "public": self.pk.hex(),
-                "statement": st, "sig": self.sk.sign(message(st, suite, self.fp)).hex()}
+                "statement": st, "sig": self.sk.sign(message(st, suite, self.fp), ctx).hex()}
 
 
 def statement_v2(**over):
@@ -35,13 +37,16 @@ def statement_v2(**over):
     return st
 
 
+def policy_hash(policy):
+    return hashlib.sha256(canon({k: v for k, v in policy.items() if k != "id"})).hexdigest()
+
+
 def make_policy(keys, need, name="Test: 2 of 3"):
-    from chv2.strictjson import canon
     signers = sorted(({"key": k.fp, "suite": "ml-dsa-65", "public": k.pk.hex()} for k in keys), key=lambda s: s["key"])
     body = {"format": "chlohen-pq-policy-1", "name": name, "need": need, "signers": signers}
-    return body | {"id": hashlib.sha256(canon(body)).hexdigest()[:32]}
+    return body | {"id": policy_hash(body)[:32]}
 
 
-def make_bundle(policy, sigs):
-    return {"format": "chlohen-pq-bundle-1", "policy": policy["id"], "statement": sigs[0]["statement"],
-            "signatures": list(sigs)}
+def make_bundle(policy, sigs, statement=None):
+    return {"format": "chlohen-pq-bundle-2", "policy": policy_hash(policy),
+            "statement": statement if statement is not None else sigs[0]["statement"], "signatures": list(sigs)}

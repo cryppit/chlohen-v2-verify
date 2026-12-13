@@ -3,7 +3,8 @@ import hashlib
 
 import pytest
 
-from chv2.verify import verify_lone
+from chv2.verify import verify_lone, verify_lone_text
+from chv2.strictjson import canon
 from tests.helpers import MAINNET, NOW, TESTNET, V1, Key, statement_v2
 
 ALICE = Key("alice")
@@ -102,3 +103,32 @@ def test_v2_signature_over_another_domain_does_not_verify():
         {"statement": st, "suite": "ml-dsa-65", "signer": ALICE.fp}))
     sig["sig"] = raw.hex()
     assert verify_lone(sig, network=TESTNET, now=NOW).code == "bad-signature"
+
+
+def test_v2_lone_signature_with_the_empty_context_is_bad_signature():
+    sig = ALICE.sign(statement_v2(), context=b"")
+    assert verify_lone(sig, network=TESTNET, now=NOW).code == "bad-signature"
+
+
+def test_seventh_field_is_not_a_signature():
+    sig = ALICE.sign(statement_v2())
+    sig["memo"] = "x"
+    assert verify_lone(sig, network=TESTNET, now=NOW).code == "not-a-signature"
+
+
+def test_lone_signature_made_for_a_bundle_verifies_alone():
+    sig = ALICE.sign(statement_v2(policy="ab" * 32))
+    assert verify_lone(sig, network=TESTNET, now=NOW).ok
+
+
+def test_lone_text_parsing():
+    good = canon(ALICE.sign(statement_v2())).decode()
+    assert verify_lone_text(good, network=TESTNET, now=NOW).ok
+    assert verify_lone_text(good[:-1], network=TESTNET, now=NOW).code == "bad-json"
+    assert verify_lone_text('{"a":1,"a":1}', network=TESTNET, now=NOW).code == "non-canonical"
+
+
+def test_one_trusted_key_given_as_a_string():
+    sig = ALICE.sign(statement_v2())
+    assert verify_lone(sig, trusted=ALICE.fp, network=TESTNET, now=NOW).ok
+    assert verify_lone(sig, trusted=BOB.fp, network=TESTNET, now=NOW).code == "untrusted-key"

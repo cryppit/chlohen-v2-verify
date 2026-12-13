@@ -5,9 +5,10 @@ import pytest
 
 from chv2.chain import FixtureChain
 from chv2.ledger import MemoryLedger, SqliteLedger
-from chv2.verify import check_policy, verify_bundle
+from chv2.verify import check_policy, verify_bundle, verify_bundle_text
 from chv2.statement import Refusal
-from tests.helpers import FIX, MAINNET, NOW, TESTNET, V1, Key, make_bundle, make_policy, statement_v2
+from chv2.strictjson import canon
+from tests.helpers import FIX, MAINNET, NOW, TESTNET, V1, Key, make_bundle, make_policy, policy_hash, statement_v2
 
 A, B, C, OUT = Key("alice"), Key("bob"), Key("carol"), Key("outsider")
 P = make_policy([A, B, C], 2)
@@ -19,7 +20,7 @@ SHA = statement_v2()["sha256"]
 
 
 def st(**over):
-    return statement_v2(**({"policy": P["id"], "anchor": ANCHOR} | over))
+    return statement_v2(**({"policy": policy_hash(P), "anchor": ANCHOR} | over))
 
 
 def run(bundle, policy=P, expect=SHA, network=TESTNET, now=NOW, chain=VIEW, **kw):
@@ -79,7 +80,7 @@ def test_bundle_for_another_policy_is_wrong_policy():
 
 def test_signatures_for_policy_a_presented_under_policy_b_is_wrong_policy():
     b = good()
-    b["policy"] = P2["id"]
+    b["policy"] = policy_hash(P2)
     assert run(b, policy=P2).code == "wrong-policy"
 
 
@@ -110,11 +111,12 @@ def test_one_signature_over_a_different_nonce_is_mixed_statements():
     assert run(b).code == "mixed-statements"
 
 
-def test_outsider_over_a_different_statement_blocks_under_the_draft_but_not_with_extras():
+def test_outsider_over_a_different_statement_cannot_veto():
     s = st()
     b = make_bundle(P, [A.sign(s), B.sign(s), OUT.sign(s | {"label": "noise"})])
-    assert run(b).code == "mixed-statements"
-    assert run(b, extras=True).ok
+    r = run(b)
+    assert r.ok, r.code
+    assert r.signed_by == [A.fp, B.fp]
 
 
 def test_outsider_over_the_same_statement_is_ignored():
@@ -150,12 +152,12 @@ def test_same_signer_twice_counts_once():
 
 
 def test_statement_numbers_compare_as_bytes_not_values():
-    # Python's == says {"time": 1} == {"time": True}; the canonical bytes differ.
-    s = st()
-    b = make_bundle(P, [A.sign(s), B.sign(s)])
-    b["signatures"][1] = copy.deepcopy(b["signatures"][1])
-    b["signatures"][1]["statement"]["not_after"] = float(s["not_after"])
-    assert run(b).code == "mixed-statements"
+    # Python's == says {"window": 1} == {"window": True}; the canonical bytes differ.
+    s = st(anchor=dict(ANCHOR, window=1))
+    sa, sb = A.sign(s), B.sign(s)
+    sb["statement"] = dict(s, anchor=dict(ANCHOR, window=True))
+    assert sb["statement"] == s
+    assert run(make_bundle(P, [sa, sb])).code == "mixed-statements"
 
 
 def test_replay_with_a_ledger_verifies_once():
@@ -177,3 +179,179 @@ def test_sqlite_ledger_is_shared_between_instances(tmp_path):
     b = good()
     assert run(b, ledger=SqliteLedger(path)).ok
     assert run(b, ledger=SqliteLedger(path)).code == "replay"
+
+
+# ---- revision 2 ----------------------------------------------------------------------------------------------
+
+def test_bundle_carries_the_full_policy_hash():
+    b = good()
+    assert len(b["policy"]) == 64
+    b["policy"] = P["id"]  # the 32-hex id is not a 64-hex hash
+    assert run(b).code == "bad-bundle"
+
+
+def test_v1_bundle_format_is_legacy_v1():
+    b = good()
+    b["format"] = "chlohen-pq-bundle-1"
+    assert run(b).code == "legacy-v1"
+
+
+@pytest.mark.parametrize("change", [
+    lambda b: b.update(extra=1),
+    lambda b: b.pop("signatures"),
+    lambda b: b.update(format="chlohen-pq-bundle-9"),
+    lambda b: b.update(signatures={}),
+    lambda b: b.update(policy=b["policy"].upper()),
+])
+def test_bad_bundle_shapes(change):
+    b = good()
+    change(b)
+    assert run(b).code == "bad-bundle"
+
+
+def test_256_entries_allowed_257_not():
+    b = good()
+    b["signatures"] = b["signatures"] + [1] * 254
+    assert run(b).ok
+    b["signatures"].append(1)
+    assert run(b).code == "bad-bundle"
+
+
+def test_wrong_policy_in_the_statement():
+    s = st(policy=policy_hash(P2))
+    assert run(make_bundle(P, [A.sign(s), B.sign(s)])).code == "wrong-policy"
+
+
+def test_lifetime_limit_default_and_setting():
+    assert run(good(time=NOW - 60, not_after=NOW - 60 + 2592000)).ok
+    assert run(good(time=NOW - 60, not_after=NOW - 60 + 2592001)).code == "lifetime-too-long"
+    assert run(good(), max_lifetime=600).code == "lifetime-too-long"
+
+
+def test_lifetime_is_checked_before_content():
+    assert run(good(not_after=NOW - 60 + 2592001), expect="00" * 32).code == "lifetime-too-long"
+
+
+def test_anchor_required_for_a_network():
+    assert run(good(anchor=None)).code == "anchor-required"
+    assert run(good(anchor=None, network="none"), network="none").ok
+
+
+def test_anchor_unknown_height():
+    a = {"height": 500, "hash": "00" * 32, "window": 100000}
+    assert run(good(anchor=a), chain=TN.view(100400)).code == "anchor-unknown-height"
+
+
+def test_anchor_unchecked_only_without_a_chain_view():
+    assert run(good(), chain=None).code == "anchor-unchecked"
+
+
+def test_outsider_and_junk_entries_are_skipped():
+    s = st()
+    junk = [1, "x", None, [], {}, {"signer": 5}, {"signer": "zz"}, OUT.sign(s | {"nonce": "11" * 16})]
+    r = run(make_bundle(P, junk[:4] + [A.sign(s)] + junk[4:] + [B.sign(s)], statement=s))
+    assert r.ok, r.code
+
+
+@pytest.mark.parametrize("change,code", [
+    (lambda e: e.pop("sig"), "not-a-signature"),
+    (lambda e: e.update(x=1), "not-a-signature"),
+    (lambda e: e.update(format="chlohen-pq-signature-2"), "not-a-signature"),
+    (lambda e: e.update(suite="slh-dsa"), "unsupported-suite"),
+    (lambda e: e.update(public=e["public"].upper()), "damaged"),
+    (lambda e: e.update(sig=e["sig"][:-2]), "damaged"),
+])
+def test_malformed_policy_signer_entries(change, code):
+    b = good()
+    change(b["signatures"][1])
+    assert run(b).code == code
+
+
+def test_entries_are_checked_one_at_a_time_in_bundle_order():
+    s = st()
+    bad_sig = B.sign(s)
+    raw = bytearray(bytes.fromhex(bad_sig["sig"]))
+    raw[3] ^= 1
+    bad_sig["sig"] = raw.hex()
+    subst = C.sign(s)
+    subst["public"] = A.pk.hex()
+    assert run(make_bundle(P, [A.sign(s), bad_sig, subst])).code == "bad-signature"
+    assert run(make_bundle(P, [A.sign(s), subst, bad_sig])).code == "key-substitution"
+
+
+def test_v2_signature_with_the_empty_context_is_bad_signature():
+    s = st()
+    assert run(make_bundle(P, [A.sign(s), B.sign(s, context=b"")])).code == "bad-signature"
+
+
+def test_statement_checks_come_before_signature_checks():
+    b = good(not_after=NOW - 1)
+    raw = bytearray(bytes.fromhex(b["signatures"][0]["sig"]))
+    raw[0] ^= 1
+    b["signatures"][0]["sig"] = raw.hex()
+    assert run(b).code == "expired"
+
+
+def test_policy_shape_problems_are_bad_policy():
+    p = copy.deepcopy(P)
+    p["need"] = "2"
+    assert run(good(), policy=p).code == "bad-policy"
+    p = copy.deepcopy(P)
+    del p["name"]
+    assert run(good(), policy=p).code == "bad-policy"
+    p = copy.deepcopy(P)
+    p["signers"][0]["holder"] = "h" * 121
+    p["id"] = policy_hash(p)[:32]
+    assert run(good(), policy=p).code == "bad-policy"
+
+
+def test_policy_altered_before_needs_content():
+    p = copy.deepcopy(P)
+    p["need"] = 1
+    assert run(good(), policy=p, expect=None).code == "policy-altered"
+
+
+# ---- whole files ---------------------------------------------------------------------------------------------
+
+def run_text(policy_text, bundle_text, **kw):
+    kw = {"expect_sha256": SHA, "network": TESTNET, "now": NOW, "chain": VIEW} | kw
+    return verify_bundle_text(policy_text, bundle_text, **kw)
+
+
+def test_text_positive():
+    r = run_text(canon(P).decode(), canon(good()).decode())
+    assert r.ok, r.code
+
+
+def test_policy_file_is_parsed_first():
+    assert run_text("{", "[").code == "bad-json"
+    assert run_text('{"a":1,"a":1}', "{").code == "non-canonical"
+    assert run_text(canon(P).decode(), '{"a":1,"a":1}').code == "non-canonical"
+
+
+def test_a_duplicate_key_in_an_outsiders_entry_refuses_the_file():
+    b = good()
+    b["signatures"].append({"signer": "x"})
+    text = canon(b).decode()
+    assert run_text(canon(P).decode(), text).ok
+    text = text.replace('{"signer":"x"}', '{"signer":"x","signer":"y"}')
+    assert run_text(canon(P).decode(), text).code == "non-canonical"
+
+
+# ---- choices the revision-2 text leaves open (not covered by any of the 111 vectors) ---------------------------
+
+@pytest.mark.parametrize("change", [
+    lambda s: s.update(suite="slh-dsa-shake-128s"),      # "format known" read as: the suite is ml-dsa-65
+    lambda s: s.update(public=s["public"][:-2]),           # "lengths and hex valid" read as: 1952-byte key
+])
+def test_policy_signer_suite_and_key_length_are_policy_shape(change):
+    p = copy.deepcopy(P)
+    change(p["signers"][0])
+    p["id"] = policy_hash(p)[:32]
+    assert run(good(), policy=p).code == "bad-policy"
+
+
+def test_v1_bundle_with_a_v2_statement_when_v1_is_allowed_is_bad_statement():
+    b = good()
+    b["format"], b["policy"] = "chlohen-pq-bundle-1", P["id"]
+    assert run(b, allow_v1=True).code == "bad-statement"

@@ -69,8 +69,9 @@ def test_anchored_without_chain_view_is_unchecked():
     assert run(anchored(280000, TN.hash_at(280000), 10), None).code == "anchor-unchecked"
 
 
-def test_height_the_view_does_not_know_is_unchecked():
-    assert run(anchored(500, "00" * 32, 100000), TN.view(tip=100400)).code == "anchor-unchecked"
+def test_height_the_view_does_not_know_is_anchor_unknown_height():
+    # Revision 2 (review point 7): a distinct code from "no chain view given".
+    assert run(anchored(500, "00" * 32, 100000), TN.view(tip=100400)).code == "anchor-unknown-height"
 
 
 class _Node(BaseHTTPRequestHandler):
