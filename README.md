@@ -41,8 +41,9 @@ kit, so it can be compared case by case with the reference implementations.
 
 ## Cross-checks so far
 
-- **Revision 2 vectors: 111 of 111 cases give the expected result** (vectors SHA-256 `f07b90a2…061f`, rosebyte PR #3 at
-  `3c55246`), confirmed with the reference kit's `conformance.py compare`.
+- **Revision 2 vectors: 115 of 115 cases give the expected result** (vectors SHA-256 `c1a973ec…46d6`, rosebyte PR #3 at
+  `d1bc54a`), confirmed with the reference kit's `conformance.py compare`. The first 111 matched on 13 December; the
+  four added since needed no change to this code.
 - All three v1 signatures and the v1 policy in the v1 reference vectors (`chlohen-pq-sign-v1.json`) verify with this
   code. The message bytes and fingerprints were written separately and agree.
 - The chain fixtures recompute: every hash, every link, both genesis blocks, including the NU8-era Testnet blocks.
@@ -53,15 +54,18 @@ Bundle format name, per-entry checking order, non-object entries, code points, n
 step 1, the unknown-height vector and v1 bundles are all specified now (spec §10). Our earlier `extras` switch is gone:
 both changes it held are in the spec.
 
-## Still open in revision 2 (our choices, not covered by any vector)
+## Settled after our report
 
-1. **A candidate entry whose `format` is not `chlohen-pq-signature-1`.** Step 15 says "exactly the six fields". This
-   code also requires the `format` value and says `not-a-signature`.
-2. **A policy signer with another suite, or a public key of the wrong length.** Step 1 says "format known, lengths and
-   hex valid". This code says `bad-policy` for a suite other than `ml-dsa-65` and for a key that is not 1952 bytes.
-3. **A v1 bundle carrying a v2 statement when v1 is allowed.** This code says `bad-statement`.
-4. **The vector inputs.** `trusted` can be one key as a string, and a lone signature's success is `{"ok": true}` with
-   no `signed_by`. Neither is described in the conformance kit's README.
+Four choices this code had to make were not covered by any vector. The spec authors checked each against both
+reference implementations, wrote them into the spec (`5bb854c`) and added a vector for each:
+
+1. A candidate entry whose `format` is not `chlohen-pq-signature-1` is `not-a-signature` (`not-a-signature-format`).
+2. A policy signer with another suite, or a public key that is not 1952 bytes, is `bad-policy`
+   (`bad-policy-signer-suite`, `bad-policy-key-length`).
+3. A v1 bundle carrying a v2 statement, with v1 allowed, is `bad-statement` (`bad-statement-v2-in-v1-bundle`).
+4. The conformance kit's README now describes the `trusted` input (the fingerprint of the one trusted key, 32 hex
+   characters, the same value as a signature's `signer`) and shows that a lone success is `{"ok": true}` with no
+   `signed_by`.
 
 ## Licence
 
